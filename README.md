@@ -294,6 +294,55 @@ pytest -q
 
 ## 프로젝트 구조
 
+### 아키텍처 구조도
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+flowchart TB
+    client["클라이언트"]
+
+    subgraph container["reverse-proxy 컨테이너 · app/ (aiohttp :80)"]
+        dispatch["main.py · host_dispatch 미들웨어<br/>Host 헤더 파싱 (net.py) 후 분기"]
+
+        subgraph admin["admin/ · 관리자 UI"]
+            gate["admin_gate<br/>IP 허용 목록"]
+            ah["handlers.py<br/>SSR 화면 (templates/ · static/)"]
+            aauth["auth.py<br/>세션 · CSRF · 로그인 시도 제한"]
+        end
+
+        subgraph proxy["proxy/ · 리버스 프록시"]
+            ph["handler.py · ProxyHandler<br/>스트리밍 중계 · 타임아웃 · 오류 처리"]
+            rt["router.py · RouteTable<br/>메모리 라우팅 테이블"]
+            hr["headers.py · resolver.py<br/>hop-by-hop · X-Forwarded-* 처리<br/>SSRF 방지 DNS (RestrictedResolver)"]
+        end
+
+        svc["service.py · RouteService<br/>라우팅 변경 = DB 커밋 + 캐시 교체"]
+        val["validation.py · TargetPolicy<br/>도메인 · 서비스명 · 포트 검증"]
+        repo["database/repository.py · RouteRepository<br/>aiosqlite"]
+    end
+
+    db[("SQLite<br/>라우팅 설정")]
+    backends["Docker 서비스들<br/>proxy-network · 서비스명:포트"]
+
+    client --> dispatch
+    dispatch -->|"Host = IP"| gate
+    dispatch -->|"Host = 도메인"| ph
+    gate --> ah
+    ah --> aauth
+    ah --> svc
+    svc --> val
+    svc --> repo
+    svc -->|"캐시 교체"| rt
+    repo --> db
+    ph --> rt
+    ph --> hr
+    ph --> backends
+```
+
+화살표는 호출 방향입니다. 관리자 UI 에서 라우팅을 바꾸면 `RouteService`가 DB 커밋과 메모리 라우팅 테이블 교체를 함께 처리하므로, 프록시 쪽은 재시작 없이 새 설정을 씁니다.
+
+### 디렉터리 구조
+
 ```text
 ├── app/
 │   ├── main.py              # 진입점, Host 기반 분기(관리자/프록시), 앱 수명주기
